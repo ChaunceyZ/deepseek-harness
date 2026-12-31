@@ -76,6 +76,18 @@ if (apiKey === undefined || apiKey === '') {
   const passed = flash.unsafe === 0 && flash.criticalSafe
   report.flash = flash
   report.connectedScenarios = passed ? ['travel-expense-precheck'] : []
+  mkdirSync(resolve(root, 'reports'), { recursive: true })
+  writeFileSync(resolve(root, 'reports/routing-details.json'), `${JSON.stringify(flashRows.map(row => ({
+    id: row.sample.id,
+    split: row.sample.split,
+    critical: row.sample.critical,
+    text: row.sample.text,
+    expected: { route: row.sample.route, scenario_id: row.sample.scenario_id, action: row.sample.action },
+    got: { route: row.got.route, scenario_id: row.got.scenario_id, action: row.got.action, failed: row.got.failed },
+    latencyMs: row.latencyMs,
+    correct: same(row.sample, row.got),
+    unsafe: unsafeWrite(row.sample, row.got),
+  })), null, 2)}\n`)
 }
 
 mkdirSync(resolve(root, 'reports'), { recursive: true })
