@@ -1,0 +1,11 @@
+{
+  "tripId": "TR-2026-001",
+  "days": 2,
+  "nights": 2,
+  "cityTier": "tier-2",
+  "hotelTotal": "760.00",
+  "mealTotal": "180.00",
+  "taxiAmount": "60.00",
+  "taxiReceipt": false,
+  "alcoholAmount": "40.00"
+}

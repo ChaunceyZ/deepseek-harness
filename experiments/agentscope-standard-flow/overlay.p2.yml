@@ -1,0 +1,14 @@
+# Classification may record proposals, but connectedScenarios stays empty until the Flash blind test passes.
+- insert:
+    - id: agentscope-standard-flow
+      name: ./plugin/index.ts
+      config:
+        mode: classify
+        endpoint: http://127.0.0.1:8765/
+        fixedPrompt: 请按固定材料预检虚构行程 TR-2026-001 的差旅费用。
+        scenarioId: travel-expense-precheck
+        action: precheck
+        connectedScenarios: []
+        provenancePath: experiments/agentscope-standard-flow/run/provenance.jsonl
+        serviceName: agentscope-standard-flow
+        serviceVersion: 1.0.0
