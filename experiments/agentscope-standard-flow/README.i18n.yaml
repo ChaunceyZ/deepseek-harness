@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write experiments/agentscope-standard-flow/README.md
+/dsh-and-agentscope-standard-flow-experiment:
+  en: b8d78e9897e9f54e
+  zh: 046882a6ecc5ec31
+/dsh-and-agentscope-standard-flow-experiment/verify-in-dsh-web:
+  en: ca5fc05e02810484
+  zh: 81de573cb1dfdd1c
+/dsh-and-agentscope-standard-flow-experiment/run-the-read-only-precheck:
+  en: 948f26efa1cd24e9
+  zh: 07ee9810ccfe6e10
+/dsh-and-agentscope-standard-flow-experiment/classification-and-writes:
+  en: f3efab5491ddbd8c
+  zh: 260e6f6e4b35c33a

@@ -1,0 +1,22 @@
+# Isolated read-only trial. A MAIN_MODEL_RAN reply means the interceptor did not run.
+- insert:
+    - id: experiment-mock-model
+      name: ./plugin/mock-model.ts
+      config:
+        reply: MAIN_MODEL_RAN
+    - id: agentscope-standard-flow
+      name: ./plugin/index.ts
+      config:
+        mode: fixed
+        endpoint: http://127.0.0.1:8765/
+        fixedPrompt: 请按固定材料预检虚构行程 TR-2026-001 的差旅费用。
+        scenarioId: travel-expense-precheck
+        action: precheck
+        connectedScenarios: []
+        receiptPath: experiments/agentscope-standard-flow/run/receipts.jsonl
+        serviceName: agentscope-standard-flow
+        serviceVersion: 1.0.0
+- id: agent-default-model
+  config:
+    provider: mock
+    model: mock

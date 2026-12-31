@@ -1,0 +1,16 @@
+{
+  "service": "agentscope-standard-flow",
+  "version": "1.0.0",
+  "scenarios": [
+    {"id": "travel-expense-precheck", "actions": ["consult", "precheck"], "readOnly": true},
+    {"id": "leave-policy-consult", "actions": ["consult"], "readOnly": true},
+    {"id": "meeting-room-availability", "actions": ["consult"], "readOnly": true},
+    {"id": "invoice-header-check", "actions": ["precheck"], "readOnly": true},
+    {"id": "visitor-appointment-precheck", "actions": ["precheck"], "readOnly": true},
+    {"id": "overtime-policy-consult", "actions": ["consult"], "readOnly": true},
+    {"id": "equipment-loan-precheck", "actions": ["precheck"], "readOnly": true},
+    {"id": "contract-clause-lookup", "actions": ["consult"], "readOnly": true},
+    {"id": "onboarding-checklist-precheck", "actions": ["precheck"], "readOnly": true},
+    {"id": "parking-permit-consult", "actions": ["consult"], "readOnly": true}
+  ]
+}
