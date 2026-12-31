@@ -3,7 +3,7 @@
  * It short-circuits only a marked top-level loop request. Other calls delegate with next().
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -20,7 +20,9 @@ export interface Config {
   mode: 'fixed' | 'classify' | 'off'
   /** Loopback A2A JSON-RPC endpoint. */
   endpoint: string
-  /** Exact user text that selects the read-only precheck in fixed mode. */
+  /** Total budget for the service card, dispatch and status queries. */
+  timeoutMs: number
+  /** Reference phrase for the fixed trial, ignoring whitespace and terminal full stops. */
   fixedPrompt: string
   /** Scenario enabled for the fixed path. */
   scenarioId: string
@@ -39,6 +41,7 @@ export interface Config {
 export const Config: z<Config> = z.object({
   mode: z.union(['fixed', 'classify', 'off'] as const).default('off'),
   endpoint: z.string().default('http://127.0.0.1:8765/'),
+  timeoutMs: z.number().step(1).min(1).max(2 ** 31 - 1).default(10_000),
   fixedPrompt: z.string().default(''),
   scenarioId: z.string().default('travel-expense-precheck'),
   action: z.string().default('precheck'),
@@ -55,54 +58,77 @@ interface ProvenanceRecord {
   executor: 'agentscope'
 }
 
-const dispatched = new Map<string, ProvenanceRecord>()
-
 function textOf(content: readonly { type: string; text?: string }[]): string {
   return content.filter(block => block.type === 'text').map(block => block.text ?? '').join('')
 }
 
-/** Return the current top-level user text, or undefined when this call is not a fresh user turn. */
-export function topLevelUserText(options: GenerateOptions): { id: string; text: string } | undefined {
-  let found: { id: string; text: string } | undefined
-  let index = -1
-  for (const [messageIndex, message] of options.messages.entries()) {
+function fixedPhrase(text: string): string {
+  return text.replace(/\s+/gu, '').replace(/[。．.]+$/u, '')
+}
+
+// Only the complete fixture phrase authorizes dispatch. A trip reference or a
+// related precheck request alone can stop delegation, never authorize it.
+function needsClarification(text: string): boolean {
+  if (/TR[-‐‑–—－]?\d{4}[-‐‑–—－]?\d+/iu.test(text)) return true
+  if (/^(?:请)?(?:帮我)?预检$/u.test(text)) return true
+  return /差旅|报销|固定材料/u.test(text) && /预检|预审|合规|提交|撤销/u.test(text)
+}
+
+function userBefore(options: GenerateOptions, end: number) {
+  for (let index = end - 1; index >= 0; index--) {
+    const message = options.messages[index]!
+    if (message.role === 'assistant' || message.role === 'tool') return undefined
     if (message.role !== 'user') continue
     if (!('source' in message) || message.source === undefined || message.source.kind !== 'user') continue
     if (!('id' in message) || typeof message.id !== 'string') continue
-    found = { id: message.id, text: textOf(message.content) }
-    index = messageIndex
+    return { id: message.id, text: textOf(message.content), index, textOnly: message.content.every(block => block.type === 'text') }
   }
-  if (found === undefined) return undefined
-  const later = options.messages.slice(index + 1)
-  if (later.some(message => message.role === 'assistant' || message.role === 'tool')) return undefined
-  return found
 }
 
-function loadProvenance(path: string): void {
-  if (path === '' || dispatched.size > 0) return
+/**
+ * @param options - Marked loop request, including any trailing context messages.
+ * @returns The latest admitted user input, or undefined for a continuation.
+ */
+export function topLevelUserText(options: GenerateOptions) {
+  return userBefore(options, options.messages.length)
+}
+
+function loadProvenance(path: string): Map<string, ProvenanceRecord> {
+  const dispatched = new Map<string, ProvenanceRecord>()
+  if (path === '') return dispatched
   try {
     const raw = readFileSync(path, 'utf8')
     for (const line of raw.split('\n')) {
       if (line === '') continue
       const record = JSON.parse(line) as ProvenanceRecord
+      if (record.executor !== 'agentscope' || typeof record.key !== 'string' || typeof record.text !== 'string'
+        || typeof record.taskId !== 'string' || !record.taskId) throw new Error('Invalid A2A receipt')
       dispatched.set(record.key, record)
     }
   } catch (error) {
     // Missing sidecar means this process has not dispatched yet.
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
+  return dispatched
 }
 
-function saveProvenance(path: string, record: ProvenanceRecord): void {
-  dispatched.set(record.key, record)
-  if (path === '') return
-  mkdirSync(dirname(path), { recursive: true })
-  const lines = [...dispatched.values()].map(item => JSON.stringify(item)).join('\n')
-  writeFileSync(path, lines === '' ? '' : `${lines}\n`)
+function previousReceipt(options: GenerateOptions, index: number, records: ReadonlyMap<string, ProvenanceRecord>): string {
+  const replyIndex = options.messages.findLastIndex((m, i) => i < index && m.role === 'assistant')
+  const previous = userBefore(options, replyIndex)
+  const reply = options.messages[replyIndex]
+  if (previous && reply?.role === 'assistant' && options.sessionId) {
+    const record = records.get(`${options.sessionId}:${previous.id}`)
+    if (record && record.text === textOf(reply.content)) {
+      return `上一条回复来自 A2A 预检服务（agentscope-standard-flow）。\n\n任务 ID：\`${record.taskId}\``
+    }
+  }
+  return '上一条回复没有可核对的 A2A 执行记录，不能确认来自预检服务。'
 }
 
-async function rpc(endpoint: string, method: string, params: unknown): Promise<unknown> {
+async function rpc(endpoint: string, method: string, params: unknown, signal: AbortSignal): Promise<unknown> {
   const response = await fetch(endpoint, {
+    signal,
+    redirect: 'error',
     method: 'POST',
     headers: { 'content-type': 'application/json', 'A2A-Version': '1.0' },
     body: JSON.stringify({ jsonrpc: '2.0', id: method, method, params }),
@@ -113,18 +139,23 @@ async function rpc(endpoint: string, method: string, params: unknown): Promise<u
   return body.result
 }
 
-function taskText(task: {
+interface Task {
+  id?: string
   status?: { state?: string }
   artifacts?: { parts?: { text?: string }[] }[]
-}): string | undefined {
-  const parts = task.artifacts?.[0]?.parts ?? []
-  const text = parts.map(part => part.text ?? '').join('')
-  return text === '' ? undefined : text
 }
 
-async function readCard(endpoint: string, name: string, version: string): Promise<void> {
+function taskText(task: Task): string | undefined {
+  if (!Array.isArray(task.artifacts) || task.artifacts.length !== 1) return undefined
+  const parts = task.artifacts[0]?.parts
+  if (!Array.isArray(parts) || parts.some(part => typeof part.text !== 'string')) return undefined
+  const text = parts.map(part => part.text).join('')
+  return text.trim() === '' ? undefined : text
+}
+
+async function readCard(endpoint: string, name: string, version: string, signal: AbortSignal): Promise<void> {
   const cardUrl = new URL('/.well-known/agent-card.json', endpoint)
-  const response = await fetch(cardUrl)
+  const response = await fetch(cardUrl, { signal, redirect: 'error' })
   if (!response.ok) throw new Error(`agent card HTTP ${response.status}`)
   const card = await response.json() as { name?: string; version?: string }
   if (card.name !== name || card.version !== version) {
@@ -132,9 +163,16 @@ async function readCard(endpoint: string, name: string, version: string): Promis
   }
 }
 
-/** Send one read-only request and return the validated final artifact text. */
-export async function sendReadOnly(config: Config, requestId: string): Promise<{ text: string; taskId: string }> {
-  await readCard(config.endpoint, config.serviceName, config.serviceVersion)
+/**
+ * @param config - Read-only flow and expected loopback service.
+ * @param requestId - Session and admitted message identity.
+ * @param cancellation - Cancellation of the originating turn.
+ * @returns The completed task ID and its final artifact, without rewriting.
+ */
+export async function sendReadOnly(config: Config, requestId: string, cancellation?: AbortSignal): Promise<{ text: string; taskId: string }> {
+  const deadline = AbortSignal.timeout(config.timeoutMs)
+  const signal = cancellation ? AbortSignal.any([cancellation, deadline]) : deadline
+  await readCard(config.endpoint, config.serviceName, config.serviceVersion, signal)
   const payload = {
     scenario_id: config.scenarioId,
     action: config.action,
@@ -147,22 +185,23 @@ export async function sendReadOnly(config: Config, requestId: string): Promise<{
       parts: [{ text: JSON.stringify(payload) }],
     },
     configuration: { returnImmediately: false },
-  }) as { task?: { id?: string; status?: { state?: string }; artifacts?: { parts?: { text?: string }[] }[] } }
+  }, signal) as { task?: Task }
+  const taskId = result.task?.id
+  if (!result.task || typeof taskId !== 'string' || !taskId) throw new Error('A2A SendMessage did not return a Task')
   let task = result.task
-  if (task?.id === undefined) throw new Error('A2A SendMessage did not return a Task')
   for (let attempt = 0; attempt < 8; attempt += 1) {
+    if (task.id !== taskId) throw new Error('A2A returned a different Task')
     const state = task.status?.state
     if (state === 'TASK_STATE_COMPLETED' || state === 'completed') {
       const text = taskText(task)
       if (text === undefined) throw new Error('completed task has no final text')
-      return { text, taskId: task.id }
+      return { text, taskId }
     }
     if (state === 'TASK_STATE_FAILED' || state === 'TASK_STATE_CANCELED' || state === 'failed') {
       throw new Error(`A2A task ended in ${state}`)
     }
     await new Promise(resolve => setTimeout(resolve, 50))
-    const polled = await rpc(config.endpoint, 'GetTask', { id: task.id }) as typeof task
-    task = polled
+    task = await rpc(config.endpoint, 'GetTask', { id: taskId }, signal) as Task
   }
   throw new Error('A2A task did not finish within the bounded poll')
 }
@@ -180,21 +219,27 @@ async function* verbatim(text: string): AsyncIterable<StreamChunk> {
  * @param config - validated experiment settings.
  */
 export function apply(ctx: Context, config: Config): void {
+  if (config.mode === 'off') return
+  const dispatched = loadProvenance(config.provenancePath)
+  const prompt = fixedPhrase(config.fixedPrompt)
   ctx.on('llm/stream', (options, next) => {
-    if (config.mode === 'off') return next()
     if (process.env.DSH_SNAPSHOT === 'replay') return next()
     if (!isAgentLoopRequest(options)) return next()
     if (options.purpose !== undefined) return next()
     const user = topLevelUserText(options)
     if (user === undefined) return next()
-    if (user.text.startsWith('/')) return next()
+    if (user.text.trimStart().startsWith('/')) return next()
     const sessionId = options.sessionId ?? 'no-session'
     const key = `${sessionId}:${user.id}`
-    loadProvenance(config.provenancePath)
     const existing = dispatched.get(key)
     if (existing !== undefined) return verbatim(existing.text)
     if (config.mode === 'fixed') {
-      if (user.text !== config.fixedPrompt) return next()
+      const phrase = fixedPhrase(user.text)
+      if (phrase === '核对上一条回复来源') return verbatim(previousReceipt(options, user.index, dispatched))
+      if (!prompt || phrase !== prompt || !user.textOnly) {
+        if (phrase !== prompt && !needsClarification(phrase)) return next()
+        return verbatim(`未执行预检，也未提交。此实验只支持固定材料的只读预检。如需预检，请单独发送：\n\n${config.fixedPrompt}`)
+      }
     } else if (config.mode === 'classify') {
       if (config.connectedScenarios.length === 0) return next()
     } else {
@@ -229,14 +274,22 @@ export function apply(ctx: Context, config: Config): void {
         yield* verbatim('该动作不能自动办理，已停止。')
         return
       }
-      const remote = await sendReadOnly({ ...config, scenarioId, action }, key)
-      saveProvenance(config.provenancePath, {
-        key,
-        text: remote.text,
-        taskId: remote.taskId,
-        executor: 'agentscope',
-      })
-      yield* verbatim(remote.text)
+      let record: ProvenanceRecord
+      try {
+        const remote = await sendReadOnly({ ...config, scenarioId, action }, key, options.signal)
+        record = { key, ...remote, executor: 'agentscope' }
+        if (config.provenancePath) {
+          mkdirSync(dirname(config.provenancePath), { recursive: true })
+          appendFileSync(config.provenancePath, `${JSON.stringify(record)}\n`, { mode: 0o600 })
+        }
+      } catch (error) {
+        options.signal?.throwIfAborted()
+        ctx.logger.warn('A2A request or receipt failed: %o', error)
+        yield* verbatim('无法核实 A2A 预检结果，已停止处理。请检查预检服务和执行记录。')
+        return
+      }
+      dispatched.set(key, record)
+      yield* verbatim(record.text)
     })()
   })
 }

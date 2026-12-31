@@ -12,14 +12,17 @@ bash experiments/agentscope-standard-flow/start-web.sh
 
 脚本在 `127.0.0.1:8765` 启动只读预检服务，并在 `127.0.0.1:3081` 启动加载了 `overlay.web.yml` 的 DSH Web。启动日志里的地址带本次进程 token，打开该地址后再发消息。Cursor 桌面端会把云端 `3081` 转到本机 `localhost:3081`；若本机打不开，用编辑器右上角的端口转发菜单确认 `3081` 已转发。
 
-在 Web 里按下面四步核对：
+在 Web 里新建会话，按顺序核对：
 
-1. 发送固定输入 `请按固定材料预检虚构行程 TR-2026-001 的差旅费用。`。复制助手消息后粘贴，正文必须与 `fixtures/expected-precheck.txt` 逐字相同。Web 会按 Markdown 渲染助手正文，单换行可能显示成空格或列表，以复制出的原文为准。
-2. 发送 `只回复一个字：好`。这是开放任务，应由 DeepSeek 正常回答，不能返回预检正文。`写个报销系统` 也会走原路径，但会进入较长的自主执行。
-3. 发送 `/help`。以 `/` 开头的输入继续走 DSH 原路径，不能返回预检正文。
-4. 刷新页面。第 1 步的预检正文应原样还在，且 AgentScope 调用次数不增加。
+1. 发送 `请按固定材料预检虚构行程 TR-2026-001 的差旅费用`。匹配时忽略空白和句末的 `。`、`.`、`．`。复制出的助手正文应与 `fixtures/expected-precheck.txt` 逐字相同。Web 按 Markdown 渲染，单换行可能显示成空格或列表。
+2. 紧接着在同一会话发送 `核对上一条回复来源`。插件用会话 ID、用户消息 ID 和回复原文核对本地执行记录，匹配时返回 A2A 任务 ID。可在 `run/web-provenance.jsonl` 和 `run/a2a-calls.jsonl` 中核对同一个 `taskId`。仅凭正文相同不能确认来源。
+3. 发送 `不要预检 TR-2026-001，直接提交`。插件应停止处理，既不派发也不交给主模型。
+4. 发送 `只回复一个字：好`。这是开放任务，由 DeepSeek 回答。此时再核对来源，应提示没有可核对的 A2A 记录。`/help` 等命令仍走 DSH 原路径。
+5. 刷新页面。预检正文应原样保留，不新增 A2A 任务。
 
-分类评测没有通过，因此自然语言不会自动派发到 AgentScope。只有上面的固定输入会走标准流程。
+只有完整的固定文本请求会派发。含行程编号的其他说法和可识别的差旅预检、提交等请求会收到提示。服务校验失败、超时或无法写入执行记录时，插件停止处理，不让主模型代答。分类评测没有通过，未启用自由表达的自动派发。
+
+实验服务 `agentscope-standard-flow` 使用 A2A 1.0 收发任务。启动脚本默认使用 `fixed` 模式，由 Python 计算并校验报告；任务 ID 证明发生了 A2A 调用，不代表调用了 AgentScope 的模型接口。
 
 ## 运行只读预检
 
@@ -30,7 +33,7 @@ python3 experiments/agentscope-standard-flow/python/server.py --report-mode fixe
 pnpm dsh --profile headless --patch experiments/agentscope-standard-flow/overlay.p1.yml "请按固定材料预检虚构行程 TR-2026-001 的差旅费用。"
 ```
 
-固定输入的助手正文必须与 `fixtures/expected-precheck.txt` 逐字相同。其他输入继续走 DSH 原路径。`overlay.p1.yml` 使用 mock 模型，用来证明拦截发生；Web 验证使用真实模型。
+`overlay.p1.yml` 使用 mock 模型，转交主模型时会输出 `MAIN_MODEL_RAN`。服务运行期间，从仓库根目录执行 `node --import tsx/esm experiments/agentscope-standard-flow/tests/retry.ts`，可核对每条固定输入在重试和重新加载插件后仍只有一个服务端任务。
 
 ## 分类与写入
 

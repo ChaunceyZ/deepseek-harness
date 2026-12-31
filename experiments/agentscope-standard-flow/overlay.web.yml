@@ -1,5 +1,5 @@
 # Web trial overlay. The default DeepSeek route stays in place for open tasks.
-# Only the exact fixed prompt is intercepted and returned verbatim.
+# Formatting variants of the fixture request share one read-only route.
 - insert:
     - id: agentscope-standard-flow
       name: ./plugin/index.ts
