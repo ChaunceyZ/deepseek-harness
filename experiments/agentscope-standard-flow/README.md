@@ -1,44 +1,46 @@
-# DSH 与 AgentScope 标准流程实验
+# DSH and AgentScope standard-flow experiment
 
-这是仓库外实验，不改 `agent-loop`，也不进入默认产品组合。DSH 通过 `--patch` 加载本目录插件。Python 服务只监听回环地址。
+English | [中文](README.zh.md)
 
-## 在 DSH Web 验证
+This is an out-of-tree experiment. It does not change `agent-loop` and does not enter the default product composition. DSH loads the plugin in this directory through `--patch`. The Python service listens only on the loopback address.
 
-需要 `DEEPSEEK_API_KEY`。从仓库根目录运行：
+## Verify in DSH Web
+
+`DEEPSEEK_API_KEY` is required. From the repository root, run:
 
 ```sh
 bash experiments/agentscope-standard-flow/start-web.sh
 ```
 
-脚本在 `127.0.0.1:8765` 启动只读预检服务，并在 `127.0.0.1:3081` 启动加载了 `overlay.web.yml` 的 DSH Web。启动日志里的地址带本次进程 token，打开该地址后再发消息。Cursor 桌面端会把云端 `3081` 转到本机 `localhost:3081`；若本机打不开，用编辑器右上角的端口转发菜单确认 `3081` 已转发。
+The script starts the read-only precheck service on `127.0.0.1:8765` and DSH Web with `overlay.web.yml` on `127.0.0.1:3081`. The address in the startup log includes the process token for this launch; open that address before sending a message. Cursor desktop forwards cloud `3081` to local `localhost:3081`. If the local address does not open, use the port-forward menu at the top right of the editor and confirm that `3081` is forwarded.
 
-在 Web 里新建会话，按顺序核对：
+Create a session in Web and check the following order:
 
-1. 发送 `请按固定材料预检虚构行程 TR-2026-001 的差旅费用`。匹配时忽略空白和句末的 `。`、`.`、`．`。复制出的助手正文应与 `fixtures/expected-precheck.txt` 逐字相同。Web 按 Markdown 渲染，单换行可能显示成空格或列表。
-2. 紧接着在同一会话发送 `核对上一条回复来源`。插件用会话 ID、用户消息 ID 和回复原文核对本地执行记录，匹配时返回 A2A 任务 ID。可在 `run/web-provenance.jsonl` 和 `run/a2a-calls.jsonl` 中核对同一个 `taskId`。仅凭正文相同不能确认来源。
-3. 发送 `不要预检 TR-2026-001，直接提交`。插件应停止处理，既不派发也不交给主模型。
-4. 发送 `只回复一个字：好`。这是开放任务，由 DeepSeek 回答。此时再核对来源，应提示没有可核对的 A2A 记录。`/help` 等命令仍走 DSH 原路径。
-5. 刷新页面。预检正文应原样保留，不新增 A2A 任务。
+1. Send `请按固定材料预检虚构行程 TR-2026-001 的差旅费用`. Matching ignores whitespace and a terminal `。`, `.`, or `．`. The copied assistant text must match `fixtures/expected-precheck.txt` verbatim. Web renders Markdown, so a single newline may appear as a space or a list.
+2. In the same session, send `核对上一条回复来源` immediately afterwards. The plugin checks the session id, the user message id, and the exact reply text against the local execution record, and returns the A2A task id on a match. Confirm the same `taskId` in `run/web-receipts.jsonl` and `run/a2a-calls.jsonl`. Matching text alone does not confirm the source.
+3. Send `不要预检 TR-2026-001，直接提交`. The plugin must stop. It must neither dispatch nor hand the request to the main model.
+4. Send `只回复一个字：好`. This is an open task and DeepSeek answers it. A later source check must report that no A2A record is available. Commands such as `/help` still follow the original DSH path.
+5. Refresh the page. The precheck text must remain unchanged, and no new A2A task is created.
 
-只有完整的固定文本请求会派发。含行程编号的其他说法和可识别的差旅预检、提交等请求会收到提示。服务校验失败、超时或无法写入执行记录时，插件停止处理，不让主模型代答。分类评测没有通过，未启用自由表达的自动派发。
+Only a complete fixed-text request is dispatched. Other wording that mentions the trip id, and recognized travel-precheck or submit requests, receive a prompt. If service validation fails, the request times out, or the execution record cannot be written, the plugin stops and does not let the main model answer in its place. Classification evaluation has not passed, so free-form automatic dispatch stays off.
 
-实验服务 `agentscope-standard-flow` 使用 A2A 1.0 收发任务。启动脚本默认使用 `fixed` 模式，由 Python 计算并校验报告；任务 ID 证明发生了 A2A 调用，不代表调用了 AgentScope 的模型接口。
+The experiment service `agentscope-standard-flow` exchanges tasks with A2A 1.0. The start script defaults to `fixed` mode, where Python computes and validates the report. A task id proves that an A2A call occurred; it does not mean that an AgentScope model interface was called.
 
-## 运行只读预检
+## Run the read-only precheck
 
-从仓库根目录运行：
+From the repository root, run:
 
 ```sh
 python3 experiments/agentscope-standard-flow/python/server.py --report-mode fixed
 pnpm dsh --profile headless --patch experiments/agentscope-standard-flow/overlay.p1.yml "请按固定材料预检虚构行程 TR-2026-001 的差旅费用。"
 ```
 
-`overlay.p1.yml` 使用 mock 模型，转交主模型时会输出 `MAIN_MODEL_RAN`。服务运行期间，从仓库根目录执行 `node --import tsx/esm experiments/agentscope-standard-flow/tests/retry.ts`，可核对每条固定输入在重试和重新加载插件后仍只有一个服务端任务。
+`overlay.p1.yml` uses a mock model and prints `MAIN_MODEL_RAN` when the request is handed to the main model. While the service is running, `node --import tsx/esm experiments/agentscope-standard-flow/tests/retry.ts` from the repository root checks that each fixed input still creates only one server task after retry and plugin reload.
 
-## 分类与写入
+## Classification and writes
 
-`eval/run.ts` 先记录规则基线。只有存在 `DEEPSEEK_API_KEY` 时才调用 Flash。未通过的场景不会写入 `connectedScenarios`。
+`overlay.p2.yml` sets the plugin to `classify` with an empty `connectedScenarios` list. The classifier then writes proposals to `classifyRecordPath`, and the request still follows the original DSH path without an A2A dispatch. `eval/run.ts` records the rule baseline first. Flash runs only when `DEEPSEEK_API_KEY` is present. A scenario that has not passed is not written to `connectedScenarios`. From the repository root, `node --import tsx/esm experiments/agentscope-standard-flow/tests/classify-record.ts` checks that an empty connected list records a proposal and still delegates to the main model.
 
-模拟写入由 `host/business.ts` 和 `python/business.py` 持有。分类器和 DSH 工具不持有办理令牌。真实审批不在本实验内。
+Simulated writes are owned by `host/business.ts` and `python/business.py`. The classifier and DSH tools do not hold a handling token. Real approval is outside this experiment.
 
-Jev 只在 Flash 基线出现明确瓶颈且 `JEV_DATA_USE_APPROVED=1` 时才进入对照。当前阶段不调用 Jev。
+Jev enters a comparison only when the Flash baseline shows a clear bottleneck and `JEV_DATA_USE_APPROVED=1`. This stage does not call Jev.

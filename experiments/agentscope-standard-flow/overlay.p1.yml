@@ -13,7 +13,7 @@
         scenarioId: travel-expense-precheck
         action: precheck
         connectedScenarios: []
-        provenancePath: experiments/agentscope-standard-flow/run/provenance.jsonl
+        receiptPath: experiments/agentscope-standard-flow/run/receipts.jsonl
         serviceName: agentscope-standard-flow
         serviceVersion: 1.0.0
 - id: agent-default-model

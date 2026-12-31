@@ -20,7 +20,8 @@ const config: Config = {
   scenarioId: 'travel-expense-precheck',
   action: 'precheck',
   connectedScenarios: [],
-  provenancePath: resolve(dir, 'receipts.jsonl'),
+  receiptPath: resolve(dir, 'receipts.jsonl'),
+  classifyRecordPath: '',
   serviceName: 'agentscope-standard-flow',
   serviceVersion: '1.0.0',
 }

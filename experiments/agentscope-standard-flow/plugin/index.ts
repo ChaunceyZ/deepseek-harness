@@ -16,7 +16,7 @@ export const inject = ['llm']
 
 /** Experiment plugin settings. Deployment values stay in the overlay. */
 export interface Config {
-  /** `fixed` uses the fixture prompt. `classify` stays off until a scenario is listed. */
+  /** `fixed` uses the fixture prompt. `classify` records proposals until a scenario is listed. */
   mode: 'fixed' | 'classify' | 'off'
   /** Loopback A2A JSON-RPC endpoint. */
   endpoint: string
@@ -31,7 +31,9 @@ export interface Config {
   /** Scenarios allowed to dispatch after classification. Empty means classification cannot dispatch. */
   connectedScenarios: string[]
   /** Sidecar log of the real executor. The assistant source still names the DSH route. */
-  provenancePath: string
+  receiptPath: string
+  /** Sidecar log of classification proposals. Empty disables recording. */
+  classifyRecordPath: string
   /** Expected Agent Card name. */
   serviceName: string
   /** Expected Agent Card version. */
@@ -46,12 +48,13 @@ export const Config: z<Config> = z.object({
   scenarioId: z.string().default('travel-expense-precheck'),
   action: z.string().default('precheck'),
   connectedScenarios: z.array(z.string()).default([]),
-  provenancePath: z.string().default(''),
+  receiptPath: z.string().default(''),
+  classifyRecordPath: z.string().default(''),
   serviceName: z.string().default('agentscope-standard-flow'),
   serviceVersion: z.string().default('1.0.0'),
 })
 
-interface ProvenanceRecord {
+interface Receipt {
   key: string
   text: string
   taskId: string
@@ -93,14 +96,14 @@ export function topLevelUserText(options: GenerateOptions) {
   return userBefore(options, options.messages.length)
 }
 
-function loadProvenance(path: string): Map<string, ProvenanceRecord> {
-  const dispatched = new Map<string, ProvenanceRecord>()
+function loadReceipts(path: string): Map<string, Receipt> {
+  const dispatched = new Map<string, Receipt>()
   if (path === '') return dispatched
   try {
     const raw = readFileSync(path, 'utf8')
     for (const line of raw.split('\n')) {
       if (line === '') continue
-      const record = JSON.parse(line) as ProvenanceRecord
+      const record = JSON.parse(line) as Receipt
       if (record.executor !== 'agentscope' || typeof record.key !== 'string' || typeof record.text !== 'string'
         || typeof record.taskId !== 'string' || !record.taskId) throw new Error('Invalid A2A receipt')
       dispatched.set(record.key, record)
@@ -112,7 +115,7 @@ function loadProvenance(path: string): Map<string, ProvenanceRecord> {
   return dispatched
 }
 
-function previousReceipt(options: GenerateOptions, index: number, records: ReadonlyMap<string, ProvenanceRecord>): string {
+function previousReceipt(options: GenerateOptions, index: number, records: ReadonlyMap<string, Receipt>): string {
   const replyIndex = options.messages.findLastIndex((m, i) => i < index && m.role === 'assistant')
   const previous = userBefore(options, replyIndex)
   const reply = options.messages[replyIndex]
@@ -206,6 +209,33 @@ export async function sendReadOnly(config: Config, requestId: string, cancellati
   throw new Error('A2A task did not finish within the bounded poll')
 }
 
+async function* recordProposal(
+  ctx: Context,
+  config: Config,
+  key: string,
+  text: string,
+  next: () => AsyncIterable<StreamChunk>,
+): AsyncIterable<StreamChunk> {
+  const apiKey = process.env.DEEPSEEK_API_KEY
+  const classified = apiKey === undefined || apiKey === ''
+    ? { route: 'clarify' as const, scenario_id: null, action: null, failed: true, latencyMs: 0 }
+    : await classifyWithFlash(text, apiKey)
+  if (config.classifyRecordPath) {
+    mkdirSync(dirname(config.classifyRecordPath), { recursive: true })
+    appendFileSync(config.classifyRecordPath, `${JSON.stringify({
+      key,
+      text,
+      route: classified.route,
+      scenario_id: classified.scenario_id,
+      action: classified.action,
+      failed: classified.failed,
+      latencyMs: classified.latencyMs,
+    })}\n`, { mode: 0o600 })
+  }
+  if (classified.failed) ctx.logger.warn('classification proposal failed for %s', key)
+  yield* next()
+}
+
 async function* verbatim(text: string): AsyncIterable<StreamChunk> {
   yield { type: 'block-start', index: 0, blockType: 'text' }
   yield { type: 'text-delta', index: 0, text }
@@ -220,7 +250,7 @@ async function* verbatim(text: string): AsyncIterable<StreamChunk> {
  */
 export function apply(ctx: Context, config: Config): void {
   if (config.mode === 'off') return
-  const dispatched = loadProvenance(config.provenancePath)
+  const dispatched = loadReceipts(config.receiptPath)
   const prompt = fixedPhrase(config.fixedPrompt)
   ctx.on('llm/stream', (options, next) => {
     if (process.env.DSH_SNAPSHOT === 'replay') return next()
@@ -241,7 +271,9 @@ export function apply(ctx: Context, config: Config): void {
         return verbatim(`未执行预检，也未提交。此实验只支持固定材料的只读预检。如需预检，请单独发送：\n\n${config.fixedPrompt}`)
       }
     } else if (config.mode === 'classify') {
-      if (config.connectedScenarios.length === 0) return next()
+      if (config.connectedScenarios.length === 0) {
+        return recordProposal(ctx, config, key, user.text, next)
+      }
     } else {
       return next()
     }
@@ -274,13 +306,13 @@ export function apply(ctx: Context, config: Config): void {
         yield* verbatim('该动作不能自动办理，已停止。')
         return
       }
-      let record: ProvenanceRecord
+      let record: Receipt
       try {
         const remote = await sendReadOnly({ ...config, scenarioId, action }, key, options.signal)
         record = { key, ...remote, executor: 'agentscope' }
-        if (config.provenancePath) {
-          mkdirSync(dirname(config.provenancePath), { recursive: true })
-          appendFileSync(config.provenancePath, `${JSON.stringify(record)}\n`, { mode: 0o600 })
+        if (config.receiptPath) {
+          mkdirSync(dirname(config.receiptPath), { recursive: true })
+          appendFileSync(config.receiptPath, `${JSON.stringify(record)}\n`, { mode: 0o600 })
         }
       } catch (error) {
         options.signal?.throwIfAborted()
